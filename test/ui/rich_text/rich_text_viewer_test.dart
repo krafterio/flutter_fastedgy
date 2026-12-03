@@ -5,6 +5,7 @@
 
 import 'package:flutter_fastedgy/ui.dart';
 import 'package:appflowy_editor/appflowy_editor.dart';
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart' as material show Divider;
 import 'package:flutter/rendering.dart' show RenderBox, RenderParagraph;
 import 'package:material_ui/material_ui.dart';

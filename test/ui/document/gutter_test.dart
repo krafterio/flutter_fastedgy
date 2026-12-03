@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart'
     show TargetPlatform, debugDefaultTargetPlatformOverride;
 import 'package:flutter/gestures.dart'
     show PointerDeviceKind, kLongPressTimeout;
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart' as material show Divider;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_fastedgy/flutter_fastedgy.dart' show t;

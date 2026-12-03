@@ -3,6 +3,7 @@
  * MIT License (see LICENSE file).
  */
 
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart' as flutter show MaterialApp;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_fastedgy/ui.dart';
