@@ -13,7 +13,9 @@ import 'package:flutter/widgets.dart' show AppLifecycleListener;
 import 'package:path_provider/path_provider.dart';
 import 'package:sqlite3/common.dart';
 
+import '../container/container.dart';
 import '../logging/logger.dart';
+import 'sync_engine.dart';
 
 /// Schema-less drift database driven at runtime.
 ///
@@ -64,6 +66,10 @@ class OfflineDatabase extends GeneratedDatabase {
 AppLifecycleListener closeOnExit(OfflineDatabase? Function() database) =>
     AppLifecycleListener(
       onExitRequested: () async {
+        if (hasService<SyncEngine>()) {
+          await getService<SyncEngine>().stop();
+        }
+
         await database()?.close();
 
         return AppExitResponse.exit;

@@ -3,6 +3,7 @@
  * MIT License (see LICENSE file).
  */
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -1030,7 +1031,43 @@ void main() {
       expect(lock.held, isFalse);
       expect(lock.acquisitions, 1);
     });
+
+    test('ends without an error a replay stopped as the app quits and closes the database', () async {
+      final lock = _GatedSyncLock();
+      final quitting = SyncEngine(
+        outbox,
+        fetcher,
+        getService<Bus>(),
+        localStore: store,
+        lock: lock,
+      );
+
+      adapter.offline = true;
+      await api.create(_Item({'name': 'Draft'}));
+      adapter.offline = false;
+
+      final replay = quitting.flush();
+      await quitting.stop();
+      await store.close();
+      lock.gate.complete();
+
+      await expectLater(replay, completes);
+    });
   });
+}
+
+class _GatedSyncLock implements SyncLock {
+  final gate = Completer<void>();
+
+  @override
+  Future<bool> tryAcquire() async {
+    await gate.future;
+
+    return true;
+  }
+
+  @override
+  Future<void> release() async {}
 }
 
 class _MockSyncLock implements SyncLock {

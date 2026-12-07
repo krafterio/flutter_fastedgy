@@ -82,6 +82,7 @@ class SyncEngine {
   static const _idMapNamespace = '_outbox_idmap';
 
   StreamSubscription<bool>? _subscription;
+  bool _stopped = false;
   Future<void>? _running;
   Timer? _retryTimer;
   bool _reflush = false;
@@ -107,6 +108,7 @@ class SyncEngine {
 
   /// Start listening to connectivity: every regain triggers a flush.
   void start() {
+    _stopped = false;
     _subscription ??= _online?.listen((online) {
       _status?.setOnline(online);
 
@@ -117,6 +119,7 @@ class SyncEngine {
   }
 
   Future<void> stop() async {
+    _stopped = true;
     await _subscription?.cancel();
     _subscription = null;
     _retryTimer?.cancel();
@@ -128,14 +131,20 @@ class SyncEngine {
     _retryTimer?.cancel();
     _retryTimer = null;
 
-    return _running ??= _flush().whenComplete(() {
-      _running = null;
+    return _running ??= _flush()
+        .onError<Object>((error, stackTrace) {
+          // Stopped under it, as the app quits and closes the database: the
+          // outbox stays in its file for the next launch.
+          if (!_stopped) Error.throwWithStackTrace(error, stackTrace);
+        })
+        .whenComplete(() {
+          _running = null;
 
-      if (_reflush) {
-        _reflush = false;
-        unawaited(flush());
-      }
-    });
+          if (_reflush) {
+            _reflush = false;
+            unawaited(flush());
+          }
+        });
   }
 
   /// Schedule a deferred flush after a transient server failure, with
