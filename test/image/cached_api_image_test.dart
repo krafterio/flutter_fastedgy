@@ -338,6 +338,64 @@ void main() {
       expect(find.byType(Image), findsOneWidget);
     });
 
+    testWidgets(
+      'a lazy image moved to another scrollable watches the new one',
+      (tester) async {
+        final imageKey = GlobalKey();
+        var moved = false;
+        late StateSetter setLayout;
+
+        Widget scroller(String name) => SingleChildScrollView(
+          key: ValueKey(name),
+          child: Column(
+            children: [
+              const SizedBox(height: 3000),
+              CachedApiImage(
+                key: imageKey,
+                path: 'recipes/far.png',
+                width: 24,
+                height: 24,
+                mode: ImageMode.cover,
+                format: 'webp',
+              ),
+            ],
+          ),
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: StatefulBuilder(
+                builder: (context, setState) {
+                  setLayout = setState;
+                  return scroller(moved ? 'second' : 'first');
+                },
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        setLayout(() => moved = true);
+        await tester.pump();
+        await tester.pump();
+
+        expect(tester.takeException(), isNull);
+        expect(adapter.calls, isEmpty);
+
+        await tester.drag(
+          find.byKey(const ValueKey('second')),
+          const Offset(0, -3000),
+        );
+
+        for (var round = 0; round < 30; round++) {
+          await tester.pump(const Duration(milliseconds: 10));
+        }
+
+        expect(adapter.calls, ['GET /storage/download/recipes/far.png']);
+      },
+    );
+
     testWidgets('draws the error the app registered', (tester) async {
       container.registerSingleton<ImagePlaceholders>(_AppPlaceholders());
       addTearDown(container.unregister<ImagePlaceholders>);

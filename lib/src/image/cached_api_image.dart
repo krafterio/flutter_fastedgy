@@ -132,6 +132,10 @@ class _CachedApiImageState extends State<CachedApiImage> {
   }
 
   void _watchVisibility() {
+    // Called again when the image moves in the tree: the scrollables it left
+    // are gone, and reading their context throws.
+    _unwatchVisibility();
+
     context.visitAncestorElements((element) {
       if (element is StatefulElement && element.state is ScrollableState) {
         final scrollable = element.state as ScrollableState;
