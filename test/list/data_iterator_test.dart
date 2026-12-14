@@ -472,6 +472,63 @@ void main() {
       list.dispose();
     });
 
+    test('says there is nothing more once its last page is read, a row of it held already', () async {
+      server.rows = 70;
+      server.answer = (request) => request.queryParameters['offset'] == 50
+          ? MockResponse.json({
+              'items': [
+                for (var id = 50; id <= 69; id++) {'id': id},
+              ],
+              'total': 70,
+              'limit': 50,
+              'offset': 50,
+              'total_pages': 2,
+            })
+          : null;
+      final list = DataIterator<Thing>(api, append: true);
+
+      await settle();
+      await list.loadMore();
+
+      expect(list.items, hasLength(69));
+      expect(list.hasMore, isFalse);
+
+      await list.loadMore();
+      await list.loadMore();
+
+      expect(list.currentPage, 2);
+
+      await list.refresh();
+
+      expect(sent(server.lists.last)['limit'], 100);
+
+      list.dispose();
+    });
+
+    test(
+      'stays on its page when the next one fails, and asks for it again',
+      () async {
+        final list = DataIterator<Thing>(api, append: true);
+
+        await settle();
+        server.answer = (_) => const MockResponse.json({}, statusCode: 500);
+        await list.loadMore();
+        await list.loadMore();
+
+        expect(list.error, isNotNull);
+        expect(list.currentPage, 1);
+
+        server.answer = null;
+        await list.loadMore();
+
+        expect(list.currentPage, 2);
+        expect(sent(server.lists.last)['offset'], 50);
+        expect(list.items, hasLength(100));
+
+        list.dispose();
+      },
+    );
+
     test('reads the pages of the url at once when it appends, and keeps the next one in the url', () async {
       final url = MemoryListUrl(initial: {'p': '3'});
       final list = DataIterator<Thing>(api, append: true, url: url);

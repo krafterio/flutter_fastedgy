@@ -511,9 +511,11 @@ class DataIterator<T extends BaseModel<T>> extends ChangeNotifier
   int get totalPages => pageSize > 0 ? (total / pageSize).ceil() : 0;
 
   /// Whether rows remain to be read after those held; once grouped, each
-  /// group says it.
+  /// group says it. None once the last page is read, even short of the total:
+  /// a row that moved between two reads is on no page left.
   bool get hasMore =>
       _groupBy == null &&
+      _collection.hasMore &&
       (_collection.firstPage - 1) * pageSize + items.length < total;
 
   // The filter.
@@ -1313,7 +1315,13 @@ class DataIterator<T extends BaseModel<T>> extends ChangeNotifier
       // A field the groups have not read yet reads their first pages with it.
       await _readGroups(run, field, unread ? _Read.page : mode);
     } else if (mode == _Read.more) {
-      await _collection.loadMore();
+      final read = await _collection.loadMore();
+
+      // A page that failed is still the next one to ask for.
+      if (!read && run == _latest && !_disposed) {
+        _currentPage = _lastPage = _collection.page;
+        _writeShown();
+      }
     } else {
       await _collection.readPages(
         mode == _Read.held
