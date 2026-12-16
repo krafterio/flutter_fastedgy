@@ -31,6 +31,12 @@ import 'package:event_bus/event_bus.dart';
 class Bus {
   final EventBus _bus = EventBus();
 
+  /// Each subscription delivers its queue one event per microtask. This one, the first, holds every event the others
+  /// do, so they are all served by the time its completion, a microtask later, reaches [fireAndWait].
+  Bus() {
+    _bus.on<AsyncEvent>().listen((event) => event._markDelivered());
+  }
+
   /// Fire an event to all listeners
   void fire(dynamic event) {
     _bus.fire(event);
@@ -59,24 +65,11 @@ class Bus {
   /// await bus.fireAndWait(MyAsyncEvent());
   /// ```
   Future<void> fireAndWait<T>(T event) async {
-    final futures = <Future<void>>[];
-
-    final subscription = on<T>().listen((e) {
-      if (event is AsyncEvent) {
-        event._onListenerCalled((future) {
-          futures.add(future);
-        });
-      }
-    });
-
     fire(event);
 
-    await Future.microtask(() {});
-
-    await subscription.cancel();
-
-    if (futures.isNotEmpty) {
-      await Future.wait(futures);
+    if (event is AsyncEvent) {
+      await event._delivered.future;
+      await event.waitAll();
     }
   }
 
@@ -116,10 +109,10 @@ class Bus {
 abstract class AsyncEvent {
   final List<Future<void>> _futures = [];
 
-  void _onListenerCalled(void Function(Future<void>) callback) {
-    for (final future in _futures) {
-      callback(future);
-    }
+  final _delivered = Completer<void>();
+
+  void _markDelivered() {
+    if (!_delivered.isCompleted) _delivered.complete();
   }
 
   /// Register an async listener handler
