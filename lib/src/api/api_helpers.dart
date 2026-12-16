@@ -101,7 +101,13 @@ class ApiHelpers {
   static Set<String> orderFieldsOf(dynamic orderBy) => {
     for (final item in encodeOrderBy(orderBy).split(','))
       if (item.trim().isNotEmpty)
-        item.trim().replaceFirst(RegExp('^[-+]'), '').split(':').first.split('.').first,
+        item
+            .trim()
+            .replaceFirst(RegExp('^[-+]'), '')
+            .split(':')
+            .first
+            .split('.')
+            .first,
   };
 
   /// [filter] with [rule] applying as well: one flat list of rules all

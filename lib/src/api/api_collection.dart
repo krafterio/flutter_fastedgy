@@ -112,6 +112,11 @@ class ApiCollection<T extends BaseModel<T>> extends ChangeNotifier
   /// The changes heard while the collection wrote: read once it is over.
   final _owed = <ResourceChangedEvent>[];
 
+  /// How many reads were sent, and the count each row taken out left at: a
+  /// read sent before still answers with it.
+  int _reads = 0;
+  final _leftAt = <Object?, int>{};
+
   /// The rows a burst of updates asks to read again, alone.
   final _rowsToRead = <Object?>{};
   Timer? _rowsRefresh;
@@ -457,6 +462,10 @@ class ApiCollection<T extends BaseModel<T>> extends ChangeNotifier
   /// loading state. Pair it with a server resequence; the follow-up refresh
   /// returns the same order, so the list does not flicker or jump back.
   void reorder(List<T> ordered) {
+    for (final row in ordered) {
+      _leftAt.remove(row.id);
+    }
+
     _items = ordered;
     _safeNotify();
   }
@@ -465,6 +474,8 @@ class ApiCollection<T extends BaseModel<T>> extends ChangeNotifier
   /// `deleted` event costs when the collection is told about it rather than
   /// re-reading its page. Returns whether the collection held that row.
   bool removeLocal(Object? id) {
+    _leftAt[id] = _reads;
+
     final before = _items.length;
     _items = _items.where((e) => e.id != id).toList();
 
@@ -489,6 +500,8 @@ class ApiCollection<T extends BaseModel<T>> extends ChangeNotifier
   /// Returns whether the row is new to the collection.
   @override
   bool upsertLocal(T item, {bool prepend = false}) {
+    _leftAt.remove(item.id);
+
     final index = _items.indexWhere((e) => e.id == item.id);
 
     if (index != -1) {
@@ -528,6 +541,7 @@ class ApiCollection<T extends BaseModel<T>> extends ChangeNotifier
         return;
       }
 
+      _leftAt.remove(id);
       _items = [..._items]..insert(index.clamp(0, _items.length), item);
       _total += 1;
 
@@ -657,6 +671,7 @@ class ApiCollection<T extends BaseModel<T>> extends ChangeNotifier
     if (_disposed || ids.isEmpty) return;
 
     final generation = _generation;
+    final sent = ++_reads;
 
     try {
       final result = await api.list(
@@ -673,6 +688,8 @@ class ApiCollection<T extends BaseModel<T>> extends ChangeNotifier
       final read = {for (final row in result.items) '${row.id}': row};
 
       for (final id in ids) {
+        if (_leftSince(sent, id)) continue;
+
         final row = read['$id'];
 
         if (row == null) {
@@ -691,6 +708,7 @@ class ApiCollection<T extends BaseModel<T>> extends ChangeNotifier
     if (_disposed) return;
     final pageSize = _limit;
     final generation = _generation;
+    final sent = ++_reads;
     try {
       final result = await api.list(
         query: ListQuery(
@@ -703,8 +721,8 @@ class ApiCollection<T extends BaseModel<T>> extends ChangeNotifier
         ),
       );
       if (_disposed || generation != _generation) return;
-      _items = result.items;
-      _total = result.total;
+      _items = _rowsOf(result, sent);
+      _total = result.total - (result.items.length - _items.length);
       _totalPages = _pagesOf(result, pageSize);
       _error = null;
       resolveRead(fromCache: result.fromCache);
@@ -733,6 +751,15 @@ class ApiCollection<T extends BaseModel<T>> extends ChangeNotifier
 
   Future<bool> previousPage() =>
       hasPreviousPage ? _fetch(_page - 1, append: false) : Future.value(false);
+
+  /// Whether the row [id] was taken out since the [read]th read was sent.
+  bool _leftSince(int read, Object? id) => (_leftAt[id] ?? -1) >= read;
+
+  /// The rows [result] holds, without those taken out since its read was sent.
+  List<T> _rowsOf(PaginationResult<T> result, int sent) => [
+    for (final row in result.items)
+      if (!_leftSince(sent, row.id)) row,
+  ];
 
   /// How many pages [result] makes, counted from its total and the page size,
   /// the one asked for or the one it answers with, as the data iterator
@@ -781,6 +808,7 @@ class ApiCollection<T extends BaseModel<T>> extends ChangeNotifier
     }
 
     final generation = append ? _generation : ++_generation;
+    final sent = ++_reads;
     _error = null;
     beginRead();
     _safeNotify();
@@ -793,7 +821,8 @@ class ApiCollection<T extends BaseModel<T>> extends ChangeNotifier
       if (_disposed || generation != _generation) return false;
       _page = target;
       if (!append) _firstPage = spansPages ? first : target;
-      _total = result.total;
+      final rows = _rowsOf(result, sent);
+      _total = result.total - (result.items.length - rows.length);
       if (spansPages) {
         _totalPages = (result.total / pageSize).ceil();
       } else {
@@ -802,12 +831,9 @@ class ApiCollection<T extends BaseModel<T>> extends ChangeNotifier
       }
       if (append) {
         final existingIds = {for (final e in _items) e.id};
-        _items = [
-          ..._items,
-          ...result.items.where((e) => !existingIds.contains(e.id)),
-        ];
+        _items = [..._items, ...rows.where((e) => !existingIds.contains(e.id))];
       } else {
-        _items = result.items;
+        _items = rows;
       }
       resolveRead(fromCache: result.fromCache);
       return true;

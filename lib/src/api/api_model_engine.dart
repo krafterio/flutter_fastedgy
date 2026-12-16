@@ -7,6 +7,7 @@ import 'package:dio/dio.dart';
 
 import '../container/container.dart';
 import '../fetcher/client.dart';
+import '../fetcher/http_error.dart';
 import '../realtime/origin.dart';
 import '../realtime/realtime_socket.dart';
 import 'api_helpers.dart';
@@ -335,10 +336,17 @@ class ApiModelEngine<T extends BaseModel<T>> {
     final paramsMap = params?.toMap() ?? {};
     final headers = paramsMap['headers'] as Map<String, dynamic>?;
 
-    await fetcher.delete(
-      '${await owner.resolvePath()}/${id.toString()}',
-      headers: _expectEcho(headers, id),
-    );
+    try {
+      await fetcher.delete(
+        '${await owner.resolvePath()}/${id.toString()}',
+        headers: _expectEcho(headers, id),
+      );
+    } on HttpError catch (error) {
+      // Already gone, deleted from another device for one: nothing is left to
+      // do, and a refusal would put the row back for good.
+      if (error.statusCode != 404) rethrow;
+    }
+
     owner.notifyChanged(ResourceChangeType.deleted, id);
   }
 

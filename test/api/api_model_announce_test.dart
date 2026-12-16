@@ -109,6 +109,38 @@ void main() {
     },
   );
 
+  test(
+    'a record already gone from the server is deleted, announced as such',
+    () async {
+      final heard = <ResourceChangedEvent>[];
+      final subscription = getService<Bus>().on<ResourceChangedEvent>().listen(
+        heard.add,
+      );
+
+      addTearDown(subscription.cancel);
+
+      _ThingApi answering(int status) => _ThingApi(
+        fetcher: createMockFetcher(
+          (_) => MockResponse.error(status),
+          enableAuth: false,
+          enableTimezone: false,
+          enableRefreshToken: false,
+        ),
+      );
+
+      await answering(404).delete(7);
+      await settle();
+
+      expect(heard.single.type, ResourceChangeType.deleted);
+      expect(heard.single.id, 7);
+
+      await expectLater(answering(403).delete(8), throwsA(isA<HttpError>()));
+      await settle();
+
+      expect(heard, hasLength(1));
+    },
+  );
+
   test('an action of the model writes under its path, announced on the model once it returned', () async {
     final requests = <MockRequest>[];
     final things = _ThingApi(

@@ -28,6 +28,7 @@ void main() {
   late List<MockRequest> requests;
   late Map<int, Map<String, Object?>> stored;
   late Completer<void> server;
+  late Completer<void> reading;
   late MockResponse? refusal;
   late _ThingApi api;
 
@@ -44,6 +45,7 @@ void main() {
       8: {'id': 8, 'name': 'Acme', 'city': 'Paris'},
     };
     server = Completer<void>()..complete();
+    reading = Completer<void>()..complete();
     refusal = null;
     api = _ThingApi(
       fetcher: createMockFetcher(
@@ -57,11 +59,15 @@ void main() {
             final rule = filter == null || filter.isEmpty
                 ? null
                 : jsonDecode(filter) as List;
-            final ids = rule != null && rule[0] == 'id' ? rule[2] as List : null;
+            final ids = rule != null && rule[0] == 'id'
+                ? rule[2] as List
+                : null;
             final rows = [
               for (final row in stored.values)
                 if (ids == null || ids.contains(row['id'])) row,
             ];
+
+            await reading.future;
 
             return id == null
                 ? MockResponse.json({
@@ -176,13 +182,19 @@ void main() {
       final write = thing.update({'city': 'Grenoble'});
       await settle();
 
-      expect(requests.where((request) => request.method == 'GET').length, reads);
+      expect(
+        requests.where((request) => request.method == 'GET').length,
+        reads,
+      );
 
       release();
       await write;
       await settle();
 
-      expect(requests.where((request) => request.method == 'GET').length, reads + 1);
+      expect(
+        requests.where((request) => request.method == 'GET').length,
+        reads + 1,
+      );
       expect(thing.value?.getString('city'), 'Grenoble');
     });
 
@@ -291,7 +303,8 @@ void main() {
 
     test('reads its rows once its own write is over: the server may have moved them', () async {
       final list = await collection();
-      int reads() => requests.where((request) => request.method == 'GET').length;
+      int reads() =>
+          requests.where((request) => request.method == 'GET').length;
       final before = reads();
 
       await list.updateItem(list.byId(7)!, {'city': 'Annecy'});
@@ -335,13 +348,24 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 300));
 
       expect(reads(), hasLength(before + 1));
-      expect(reads().last.headers['X-Filter'], jsonEncode(['id', 'in', [7, 8]]));
+      expect(
+        reads().last.headers['X-Filter'],
+        jsonEncode([
+          'id',
+          'in',
+          [7, 8],
+        ]),
+      );
       expect(names(list), ['Krafter SAS']);
       expect(list.total, 1);
     });
 
     test('an update moving the order reads the whole range again', () async {
-      final list = ApiCollection<_Thing>(api, fields: const ['id', 'name'], orderBy: const ['name']);
+      final list = ApiCollection<_Thing>(
+        api,
+        fields: const ['id', 'name'],
+        orderBy: const ['name'],
+      );
 
       addTearDown(list.dispose);
       await list.load();
@@ -360,6 +384,58 @@ void main() {
 
       expect(requests.last.headers['X-Filter'], anyOf(isNull, isEmpty));
     });
+
+    test(
+      'a read sent before a row was deleted does not bring it back',
+      () async {
+        final list = await collection();
+
+        reading = Completer<void>();
+        final read = list.refreshQuietly();
+        await settle();
+        await api.delete(7);
+        await settle();
+
+        reading.complete();
+        await read;
+
+        expect(names(list), ['Acme']);
+        expect(list.total, 1);
+
+        await list.refreshQuietly();
+
+        expect(names(list), ['Acme']);
+      },
+    );
+
+    test(
+      'a row put back after a refusal stays through the read sent before',
+      () async {
+        final list = await collection();
+
+        reading = Completer<void>();
+        final read = list.refreshQuietly();
+        await settle();
+        list.takeLocal(7)!();
+
+        reading.complete();
+        await read;
+
+        expect(names(list), ['Krafter', 'Acme']);
+      },
+    );
+
+    test(
+      'a row that left then matches again comes back with the next read',
+      () async {
+        final list = await collection();
+
+        list.removeLocal(7);
+        await list.refreshQuietly();
+
+        expect(names(list), ['Krafter', 'Acme']);
+      },
+    );
 
     test('a record created joins the rows once the server answers', () async {
       final list = await collection();
