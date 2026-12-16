@@ -211,6 +211,7 @@ Future<void> initializeFastEdgy({
   // i18n
   initializeLogger(logLevel: logLevel);
   await initializeI18n();
+  readAgainOnLocaleChange(getService<Bus>());
 
   // MetadataProvider
   if (!hasService<MetadataProvider>()) {

@@ -39,7 +39,14 @@ class ReplicaCursor {
   /// How many records the server held for the scope.
   final int count;
 
-  const ReplicaCursor({required this.updatedAt, required this.count});
+  /// The language the records were read in, null when none was shown yet.
+  final String? locale;
+
+  const ReplicaCursor({
+    required this.updatedAt,
+    required this.count,
+    this.locale,
+  });
 }
 
 /// Normalized local replica of server models on drift/SQLite: one table per
@@ -101,21 +108,26 @@ class ReplicaStore {
       'scope TEXT NOT NULL, '
       'updated_at TEXT, '
       'count INTEGER NOT NULL, '
+      'locale TEXT, '
       'PRIMARY KEY (model, scope))',
     );
-    final metaColumns = await db
-        .customSelect('PRAGMA table_info($_metaTable)')
-        .get();
-
-    if (!metaColumns.any(
-      (row) => row.read<String>('name') == 'search_config',
-    )) {
-      await db.customStatement(
-        'ALTER TABLE $_metaTable ADD COLUMN search_config TEXT',
-      );
-    }
+    await _addMissingColumn(db, _cursorTable, 'locale');
+    await _addMissingColumn(db, _metaTable, 'search_config');
 
     _db = db;
+  }
+
+  /// A table created by an older version lacks the columns added since.
+  Future<void> _addMissingColumn(
+    OfflineDatabase db,
+    String table,
+    String column,
+  ) async {
+    final columns = await db.customSelect('PRAGMA table_info($table)').get();
+
+    if (!columns.any((row) => row.read<String>('name') == column)) {
+      await db.customStatement('ALTER TABLE $table ADD COLUMN $column TEXT');
+    }
   }
 
   Future<void> close() async {
@@ -374,7 +386,7 @@ class ReplicaStore {
   Future<ReplicaCursor?> cursor(String model, String scope) async {
     final rows = await _database
         .customSelect(
-          'SELECT updated_at, count FROM $_cursorTable '
+          'SELECT updated_at, count, locale FROM $_cursorTable '
           'WHERE model = ? AND scope = ?',
           variables: [Variable<String>(model), Variable<String>(scope)],
         )
@@ -387,15 +399,16 @@ class ReplicaStore {
     return ReplicaCursor(
       updatedAt: rows.single.data['updated_at'] as String?,
       count: rows.single.read<int>('count'),
+      locale: rows.single.data['locale'] as String?,
     );
   }
 
   /// Record where a completed sync of [model] under [scope] left off.
   Future<void> setCursor(String model, String scope, ReplicaCursor value) {
     return _database.customStatement(
-      'INSERT OR REPLACE INTO $_cursorTable (model, scope, updated_at, count) '
-      'VALUES (?, ?, ?, ?)',
-      [model, scope, value.updatedAt, value.count],
+      'INSERT OR REPLACE INTO $_cursorTable '
+      '(model, scope, updated_at, count, locale) VALUES (?, ?, ?, ?, ?)',
+      [model, scope, value.updatedAt, value.count, value.locale],
     );
   }
 

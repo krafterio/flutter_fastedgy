@@ -48,6 +48,33 @@ void main() {
 
   tearDown(() => store.close());
 
+  test('a cursor table of an older version takes the locale', () async {
+    final upgraded = ReplicaStore(
+      databaseOpener: () => OfflineDatabase(
+        NativeDatabase.memory(
+          setup: (db) => db.execute(
+            'CREATE TABLE _replica_cursors (model TEXT NOT NULL, '
+            'scope TEXT NOT NULL, updated_at TEXT, count INTEGER NOT NULL, '
+            'PRIMARY KEY (model, scope)); INSERT INTO _replica_cursors '
+            "VALUES ('aisle', '1', '2026-09-01', 12)",
+          ),
+        ),
+      ),
+    );
+    await upgraded.open();
+    addTearDown(upgraded.close);
+
+    final held = await upgraded.cursor('aisle', '1');
+    expect((held?.count, held?.locale), (12, null));
+
+    await upgraded.setCursor(
+      'aisle',
+      '1',
+      const ReplicaCursor(updatedAt: '2026-09-01', count: 12, locale: 'en'),
+    );
+    expect((await upgraded.cursor('aisle', '1'))?.locale, 'en');
+  });
+
   group('LocalModelSchema', () {
     test('columns exclude inverse relations', () {
       final schema = _userSchema();

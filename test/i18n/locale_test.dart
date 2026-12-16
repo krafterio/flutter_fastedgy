@@ -498,6 +498,24 @@ void main() {
     );
   });
 
+  testWidgets(
+    'another language has what is held read again, the first one not',
+    (tester) async {
+      final bus = Bus();
+      var stale = 0;
+      bus.on<ResourcesStaleEvent>().listen((_) => stale++);
+      await _pumpApp(tester, locale: 'fr');
+      readAgainOnLocaleChange(bus);
+
+      await _pumpApp(tester, locale: 'fr');
+      expect(stale, 0);
+
+      await activeLocaleDelegate.load(const Locale('en'));
+      await tester.pump();
+      expect(stale, 1);
+    },
+  );
+
   group('LocaleInterceptor', () {
     testWidgets('sends the displayed locale as Accept-Language', (
       tester,

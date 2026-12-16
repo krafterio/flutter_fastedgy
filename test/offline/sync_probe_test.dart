@@ -17,6 +17,7 @@ import 'package:drift/native.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_fastedgy/flutter_fastedgy.dart';
+import 'package:intl/date_symbol_data_local.dart';
 
 /// The mirror partitions on a scope; with no param in the path it comes from
 /// the resolver the app registers globally.
@@ -27,11 +28,11 @@ class _Scope implements OfflineContextParamsResolver {
 
 class _Metadatas implements MetadataProvider {
   @override
-  Future<Map<String, MetadataModel>?> getMetadatas() async => {'item': _model};
+  Future<Map<String, MetadataModel>?> getMetadatas() async => {'item': _served};
 
   @override
   Future<MetadataModel?> getMetadata(String name) async =>
-      name == 'item' ? _model : null;
+      name == 'item' ? _served : null;
 
   @override
   Future<void> fetchMetadatas() async {}
@@ -62,6 +63,32 @@ const _model = MetadataModel(
   synchronizable: true,
   synchronizableMode: 'full',
   fields: {},
+);
+
+MetadataModel _served = _model;
+
+MetadataModel _translatable(String mode) => MetadataModel(
+  name: 'item',
+  apiName: 'items',
+  label: 'Item',
+  labelPlural: 'Items',
+  searchable: false,
+  sortable: false,
+  synchronizable: true,
+  synchronizableMode: mode,
+  fields: const {
+    'name': MetadataField(
+      name: 'name',
+      label: 'Name',
+      type: 'char',
+      readonly: false,
+      required: true,
+      searchable: false,
+      extra: false,
+      translatable: true,
+      filterOperators: [],
+    ),
+  },
 );
 
 class _Item extends BaseModel<_Item> {
@@ -219,6 +246,7 @@ void main() {
 
   setUp(() async {
     OfflineDatabase.allowMultipleInstances();
+    _served = _model;
     adapter = _Adapter();
     store = DriftLocalStore(
       databaseOpener: () => OfflineDatabase(NativeDatabase.memory()),
@@ -317,6 +345,70 @@ void main() {
       );
     },
   );
+
+  group('in another language', () {
+    setUpAll(initializeDateFormatting);
+
+    final un = {...one, 'name': 'Un'};
+    final deux = {...two, 'name': 'Deux'};
+
+    Future<void> speak(String language) =>
+        activeLocaleDelegate.load(Locale(language));
+
+    Future<List<String>> names() async =>
+        (await api.cachedList()).map((item) => item.name).toList()..sort();
+
+    test('a translatable model is read again though nothing moved', () async {
+      _served = _translatable('full');
+      await speak('fr');
+      serves([un, deux]);
+      await api.sync();
+      expect(await names(), ['Deux', 'Un']);
+
+      await speak('en');
+      serves([one, two]);
+      await api.sync();
+      expect(await names(), ['One', 'Two']);
+
+      adapter.calls.clear();
+      await api.sync();
+      expect(adapter.paths, ['/dataset/sync-state']);
+    });
+
+    test('a model without a translatable field is left as it is', () async {
+      await speak('fr');
+      serves([one, two]);
+      await api.sync();
+
+      await speak('en');
+      adapter.calls.clear();
+      await api.sync();
+
+      expect(adapter.paths, ['/dataset/sync-state']);
+    });
+
+    test(
+      'a partial model reads again the records it holds, and no other',
+      () async {
+        _served = _translatable('partial');
+        await speak('fr');
+        adapter.routes['GET /items'] = (_) => _page([un]);
+        await api.list();
+        await api.sync();
+
+        await speak('en');
+        adapter.routes['GET /items'] = (options) => _page(
+          '${options.headers['X-Filter']}'.contains('[1]') ? [one] : [],
+        );
+        await api.sync();
+        expect(await names(), ['One']);
+
+        adapter.calls.clear();
+        await api.sync();
+        expect(adapter.paths, isEmpty);
+      },
+    );
+  });
 
   test('a model the state leaves out is not walked', () async {
     adapter.routes['GET /dataset/sync-state'] = (_) => {'items': []};

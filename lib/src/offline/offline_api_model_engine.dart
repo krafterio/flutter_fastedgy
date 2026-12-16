@@ -13,6 +13,7 @@ import '../api/base_model.dart';
 import '../api/pagination_result.dart';
 import '../api/record_result.dart';
 import '../container/container.dart';
+import '../i18n/i18n.dart';
 import '../logging/logger.dart';
 import '../storage/storage_downloader.dart';
 import '../sync/sync_status.dart';
@@ -488,17 +489,6 @@ class OfflineApiModelEngine<T extends BaseModel<T>> extends ApiModelEngine<T> {
       }
     }
 
-    // A partially replicated model pre-downloads nothing: the mirror holds
-    // whatever the reads happened to return (_listRemote/_getRemote merge each
-    // record they receive), so there is no manifest to pull and nothing to
-    // prune — a record absent server-side may simply never have been read.
-    // Flushing the outbox above is the whole of its sync.
-    if ((await owner.metadata())?.isPartiallySynchronizable ?? false) {
-      await _refreshMirroredImages(ctx);
-
-      return;
-    }
-
     final pendingByRecord = <String, List<PendingOperation>>{};
 
     for (final operation in await outbox?.all() ?? const <PendingOperation>[]) {
@@ -509,6 +499,33 @@ class OfflineApiModelEngine<T extends BaseModel<T>> extends ApiModelEngine<T> {
             .putIfAbsent('${operation.recordId}', () => [])
             .add(operation);
       }
+    }
+
+    final metadata = await owner.metadata();
+    final cursor = ctx == null
+        ? null
+        : await ctx.replica.store.cursor(ctx.model.name, ctx.scope);
+
+    // A translatable model mirrored in another language is read again in full:
+    // its texts changed for the reader while nothing moved on the server.
+    final locale = activeLocale.value?.toLanguageTag();
+    final otherLocale =
+        (metadata?.isTranslatable ?? false) && cursor?.locale != locale;
+
+    // A partially replicated model pre-downloads nothing: the mirror holds
+    // whatever the reads happened to return (_listRemote/_getRemote merge each
+    // record they receive), so there is no manifest to pull and nothing to
+    // prune — a record absent server-side may simply never have been read.
+    // Flushing the outbox above is the whole of its sync, but for the records
+    // it holds in another language.
+    if (metadata?.isPartiallySynchronizable ?? false) {
+      if (ctx != null && otherLocale) {
+        await _readHeldAgain(ctx, pendingByRecord, locale, params: params);
+      } else {
+        await _refreshMirroredImages(ctx);
+      }
+
+      return;
     }
 
     // 1) What the server holds for this model: one light request, or none at
@@ -524,12 +541,17 @@ class OfflineApiModelEngine<T extends BaseModel<T>> extends ApiModelEngine<T> {
     }
 
     final serverState = ctx == null ? null : state ?? answer?.state;
-    final cursor = ctx == null
+    final nextCursor = serverState == null
         ? null
-        : await ctx.replica.store.cursor(ctx.model.name, ctx.scope);
+        : ReplicaCursor(
+            updatedAt: serverState.updatedAt,
+            count: serverState.count,
+            locale: locale,
+          );
 
     // Nothing moved since the sync that set the cursor: no manifest, no delta.
-    if (serverState != null &&
+    if (!otherLocale &&
+        serverState != null &&
         cursor != null &&
         cursor.updatedAt == serverState.updatedAt &&
         cursor.count == serverState.count) {
@@ -551,7 +573,7 @@ class OfflineApiModelEngine<T extends BaseModel<T>> extends ApiModelEngine<T> {
     // written since, by `updated_at`. The cursor is only ever moved by a
     // completed sync, so the delta cannot skip a record a screen happened to
     // read ahead of it.
-    if (serverState != null && cursor?.updatedAt != null) {
+    if (!otherLocale && serverState != null && cursor?.updatedAt != null) {
       records.addAll(
         await _fetchWhere([
           'updated_at',
@@ -582,14 +604,15 @@ class OfflineApiModelEngine<T extends BaseModel<T>> extends ApiModelEngine<T> {
         records,
         toDelete,
         pendingByRecord,
-        serverState: serverState,
+        cursor: nextCursor,
       );
 
       return;
     }
 
-    // 3) No cursor (first sync) or no answer from the server (an older one, an
-    // unreachable one): the manifest walk, which needs neither.
+    // 3) No cursor (first sync), a mirror in another language, or no answer
+    // from the server (an older one, an unreachable one): the manifest walk,
+    // which needs neither.
     final serverManifest = <String, String?>{};
     var offset = 0;
 
@@ -619,7 +642,8 @@ class OfflineApiModelEngine<T extends BaseModel<T>> extends ApiModelEngine<T> {
 
     final toFetch = <String>[
       for (final entry in serverManifest.entries)
-        if (localManifest[entry.key] == null ||
+        if (otherLocale ||
+            localManifest[entry.key] == null ||
             entry.value == null ||
             localManifest[entry.key] != entry.value)
           entry.key,
@@ -674,7 +698,44 @@ class OfflineApiModelEngine<T extends BaseModel<T>> extends ApiModelEngine<T> {
       records,
       toDelete,
       pendingByRecord,
-      serverState: serverState,
+      cursor: nextCursor,
+    );
+  }
+
+  /// Read again, in [locale], the records a partial mirror holds.
+  Future<void> _readHeldAgain(
+    _ReplicaContext ctx,
+    Map<String, List<PendingOperation>> pendingByRecord,
+    String? locale, {
+    ApiParams? params,
+  }) async {
+    final manifest = await ctx.replica.store.manifest(ctx.model, ctx.scope);
+    final ids = [
+      for (final id in manifest.keys)
+        if (!id.startsWith('-')) int.tryParse(id) ?? id,
+    ];
+
+    for (var start = 0; start < ids.length; start += owner.syncPageSize) {
+      await _listRemote(
+        query: ListQuery(
+          fields: await _resolveSyncFields(),
+          filter: [
+            'id',
+            'in',
+            ids.skip(start).take(owner.syncPageSize).toList(),
+          ],
+          limit: owner.syncPageSize,
+          orderBy: 'id',
+        ),
+        params: params,
+      );
+    }
+
+    await _reapplyPending(pendingByRecord, ctx: ctx);
+    await ctx.replica.store.setCursor(
+      ctx.model.name,
+      ctx.scope,
+      ReplicaCursor(updatedAt: null, count: ids.length, locale: locale),
     );
   }
 
@@ -797,7 +858,7 @@ class OfflineApiModelEngine<T extends BaseModel<T>> extends ApiModelEngine<T> {
     List<Map<String, dynamic>> records,
     List<String> toDelete,
     Map<String, List<PendingOperation>> pendingByRecord, {
-    SyncModelState? serverState,
+    ReplicaCursor? cursor,
   }) async {
     if (ctx != null) {
       await ctx.replica.store.applyDelta(
@@ -813,15 +874,8 @@ class OfflineApiModelEngine<T extends BaseModel<T>> extends ApiModelEngine<T> {
         owner.syncImageFields,
       );
 
-      if (serverState != null) {
-        await ctx.replica.store.setCursor(
-          ctx.model.name,
-          ctx.scope,
-          ReplicaCursor(
-            updatedAt: serverState.updatedAt,
-            count: serverState.count,
-          ),
-        );
+      if (cursor != null) {
+        await ctx.replica.store.setCursor(ctx.model.name, ctx.scope, cursor);
       }
 
       return;

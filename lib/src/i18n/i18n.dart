@@ -14,6 +14,9 @@ import 'package:flutter/services.dart' show AssetManifest, rootBundle;
 import 'package:flutter/widgets.dart';
 import 'package:logging/logging.dart';
 
+import '../bus/bus.dart';
+import '../realtime/realtime_events.dart';
+
 /// Loads the application's translations, and the packages' apart.
 ///
 /// The widgets a package ships speak (a copy button, a placeholder, the labels
@@ -94,6 +97,21 @@ extension FastEdgyWidgetsLocalizations on BuildContext {
 }
 
 ValueListenable<Locale?> get activeLocale => _ActiveLocaleDelegate.locale;
+
+/// Has what is held read again once the app shows another language: the texts
+/// the server translates came in the one left.
+void readAgainOnLocaleChange(Bus bus) {
+  var shown = activeLocale.value;
+
+  activeLocale.addListener(() {
+    final left = shown;
+    shown = activeLocale.value;
+
+    if (left != null) {
+      bus.fire(const ResourcesStaleEvent());
+    }
+  });
+}
 
 /// Keeps [activeLocale] and `Intl.defaultLocale` on the locale the app shows:
 /// the last of the delegates an App widget is given.

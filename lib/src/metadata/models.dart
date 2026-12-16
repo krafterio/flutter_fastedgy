@@ -12,6 +12,10 @@ class MetadataField {
   final bool required;
   final bool searchable;
   final bool extra;
+
+  /// Whether the server holds this text in several languages and answers the
+  /// one of the request.
+  final bool translatable;
   final List<String> filterOperators;
   final String? target;
   final List<String>? targets;
@@ -40,6 +44,7 @@ class MetadataField {
     required this.searchable,
     required this.extra,
     required this.filterOperators,
+    this.translatable = false,
     this.target,
     this.targets,
     this.inverse,
@@ -65,6 +70,7 @@ class MetadataField {
       required: json['required'] as bool,
       searchable: json['searchable'] as bool,
       extra: json['extra'] as bool,
+      translatable: json['translatable'] as bool? ?? false,
       filterOperators: (json['filter_operators'] as List<dynamic>)
           .map((e) => e as String)
           .toList(),
@@ -91,6 +97,7 @@ class MetadataField {
       'required': required,
       'searchable': searchable,
       'extra': extra,
+      'translatable': translatable,
       'filter_operators': filterOperators,
       'target': target,
       'targets': targets,
@@ -147,6 +154,9 @@ class MetadataModel {
   /// Whether the mirror is filled opportunistically by the reads instead of a
   /// full manifest pull.
   bool get isPartiallySynchronizable => synchronizableMode == 'partial';
+
+  /// Whether a record reads differently from one language to the next.
+  bool get isTranslatable => fields.values.any((field) => field.translatable);
 
   /// Fields declaring a provisional value for an offline create.
   Iterable<MetadataField> get placeholderFields =>
